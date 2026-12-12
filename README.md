@@ -7,7 +7,7 @@
 ![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B?logo=streamlit&logoColor=white)
 ![Evidently](https://img.shields.io/badge/Evidently-0.4-ED0500)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-[![CI/CD](https://github.com/Christophe-Ringot/OC_P8/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/Christophe-Ringot/OC_P8/actions/workflows/ci-cd.yml)
+[![CI/CD](https://github.com/Christophe-Ringot/OC_P8_Scoring_Credit_MLOps/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/Christophe-Ringot/OC_P8_Scoring_Credit_MLOps/actions/workflows/ci-cd.yml)
 
 Passage en production d'un modèle qui **estime le risque de défaut de paiement d'un
 client**. Le projet couvre l'exposition du modèle par une API REST, l'enregistrement
@@ -19,7 +19,7 @@ données**, la conteneurisation et un pipeline CI/CD.
 > Le scénario (société financière Prêt à dépenser) est pédagogique.
 
 Ce projet prolonge le
-[projet 6](https://github.com/Christophe-Ringot/OC_P6_pret_a_depenser), où le modèle
+[projet 6](https://github.com/Christophe-Ringot/OC_P6_Scoring_Credit_MLflow), où le modèle
 a été construit et comparé.
 
 ## Sommaire
@@ -225,8 +225,8 @@ Les fichiers CSV suivis par Git LFS ne sont plus sur le serveur. Il faut donc de
 à Git de ne pas les télécharger, sinon le clonage échoue :
 
 ```bash
-GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/Christophe-Ringot/OC_P8.git
-cd OC_P8
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/Christophe-Ringot/OC_P8_Scoring_Credit_MLOps.git
+cd OC_P8_Scoring_Credit_MLOps
 ```
 
 Sous PowerShell, exécuter d'abord `$env:GIT_LFS_SKIP_SMUDGE=1`, puis `git clone`.
