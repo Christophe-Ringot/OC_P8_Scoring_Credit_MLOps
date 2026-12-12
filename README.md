@@ -1,282 +1,325 @@
-# Projet MLOps - Prédiction du risque de crédit
+# Prêt à dépenser : mise en production et suivi d'un modèle de scoring
 
-Ce projet implémente une solution complète de MLOps pour la prédiction du risque de crédit. Il inclut un pipeline de traitement des données, des modèles de machine learning, une API de prédiction en temps réel, un système de monitoring et un dashboard de visualisation.
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.128-009688?logo=fastapi&logoColor=white)
+![MLflow](https://img.shields.io/badge/MLflow-3.9-0194E2?logo=mlflow&logoColor=white)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-1.8-F7931E?logo=scikitlearn&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B?logo=streamlit&logoColor=white)
+![Evidently](https://img.shields.io/badge/Evidently-0.4-ED0500)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+[![CI/CD](https://github.com/Christophe-Ringot/OC_P8/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/Christophe-Ringot/OC_P8/actions/workflows/ci-cd.yml)
 
-## Vue d'ensemble
+Passage en production d'un modèle qui **estime le risque de défaut de paiement d'un
+client**. Le projet couvre l'exposition du modèle par une API REST, l'enregistrement
+de chaque prédiction, un tableau de bord de suivi, la **détection de dérive des
+données**, la conteneurisation et un pipeline CI/CD.
 
-Le projet utilise les données du concours Kaggle "Home Credit Default Risk" pour prédire la probabilité qu'un client fasse défaut sur son crédit. L'architecture suit les bonnes pratiques MLOps avec un système de versioning des modèles, un monitoring de la dérive des données et un déploiement automatisé.
+> Projet 8 de la formation **AI Engineer** d'OpenClassrooms : « Confirmez vos
+> compétences en MLOps (partie 2/2) ».
+> Le scénario (société financière Prêt à dépenser) est pédagogique.
+
+Ce projet prolonge le
+[projet 6](https://github.com/Christophe-Ringot/OC_P6_pret_a_depenser), où le modèle
+a été construit et comparé.
+
+## Sommaire
+
+- [Contexte](#contexte)
+- [Résultats](#résultats)
+- [Architecture](#architecture)
+- [API](#api)
+- [Suivi en production](#suivi-en-production)
+- [Structure du projet](#structure-du-projet)
+- [Installation](#installation)
+- [Utilisation](#utilisation)
+- [Tests et CI/CD](#tests-et-cicd)
+- [Limites](#limites)
+- [Pistes d'amélioration](#pistes-damélioration)
+
+## Contexte
+
+Le modèle de scoring de Prêt à dépenser est prêt et le département « Crédit Express »
+veut l'utiliser en quasi temps réel. Quatre besoins en découlent :
+
+1. **une API** qui reçoit les données d'un client et renvoie un score ;
+2. **un déploiement reproductible**, avec des conteneurs et un pipeline automatisé ;
+3. **une trace de chaque prédiction**, pour contrôler l'usage et les erreurs ;
+4. **une surveillance dans le temps**, car un modèle se dégrade quand les clients ne
+   ressemblent plus à ceux de son entraînement.
+
+Les données sont celles de la compétition Kaggle
+[Home Credit Default Risk](https://www.kaggle.com/c/home-credit-default-risk).
+
+## Résultats
+
+### Modèles entraînés
+
+Moyennes en validation croisée à 5 plis, sur 307 511 clients dont 8,1 % en défaut :
+
+| Modèle                | AUC-ROC           | Rappel    | Précision |
+| --------------------- | ----------------- | --------- | --------- |
+| Régression logistique | 0,647 ± 0,003     | 0,560     | 0,125     |
+| XGBoost               | 0,777 ± 0,004     | 0,671     | 0,186     |
+| LightGBM              | 0,778 ± 0,004     | 0,690     | 0,181     |
+| **XGBoost optimisé**  | **0,781 ± 0,003** | **0,678** | **0,189** |
+
+La méthode et le coût métier sont détaillés dans le projet 6.
+
+### Dérive des données
+
+La production est simulée par le jeu de test Kaggle. 10 000 clients y sont comparés à
+10 000 clients d'entraînement, avec une alerte quand la moyenne s'écarte de plus de
+10 % :
+
+| Variable                    | Écart de la moyenne | Alerte  |
+| --------------------------- | ------------------- | ------- |
+| Prix du bien financé        | 14,4 %              | **oui** |
+| Montant du crédit           | 14,1 %              | **oui** |
+| Annuité                     | 8,3 %               | non     |
+| Ancienneté dans l'emploi    | 7,1 %               | non     |
+| Score externe 3             | 2,3 %               | non     |
+| Revenu, âge, autres scores  | moins de 1 %        | non     |
+
+![Distributions comparées des variables numériques](docs/images/drift_variables_numeriques.png)
+
+- **Les nouveaux clients demandent des crédits plus petits**, pour des biens moins
+  chers.
+- **Les crédits renouvelables disparaissent presque** : ils passent de 9,4 % à 0,7 %
+  des demandes.
+- **Le profil des clients reste stable** : âge, genre, niveau d'études et possession
+  d'un logement ou d'une voiture bougent peu.
+
+À surveiller en priorité : les montants et le type de contrat, avec un réentraînement
+si l'écart se confirme.
+
+<details>
+<summary>Répartition des variables catégorielles</summary>
+
+![Répartition comparée des variables catégorielles](docs/images/drift_variables_categorielles.png)
+
+</details>
+
+### Temps de réponse enregistrés
+
+La base `logs.db` contient 55 requêtes de test, faites en local de mars à avril 2026 :
+
+| Indicateur                   | Valeur              |
+| ---------------------------- | ------------------- |
+| Requêtes réussies            | 39 sur 55           |
+| Temps de traitement médian   | 0,8 ms              |
+| Temps de traitement maximal  | 188 ms              |
+
+Les 16 échecs sont conservés avec leur message d'erreur : ils ont servi à corriger
+l'API pendant la mise au point. Ces temps sont mesurés dans l'API, sans le réseau.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    C[Client] -->|variables du client| A[API FastAPI]
+    M[(Modèle MLflow)] -->|chargé au démarrage| A
+    A -->|score et décision| C
+    A -->|chaque prédiction| L[(SQLite<br/>logs.db)]
+    L --> D[Dashboard Streamlit]
+    L --> E[Détection de dérive]
+    R[(Données<br/>de référence)] --> E
+    G[GitHub Actions] -->|tests puis build| H[Images Docker Hub]
+```
+
+- **Le modèle est chargé une seule fois**, au démarrage de l'API, puis réutilisé pour
+  toutes les requêtes.
+- **Chaque prédiction est enregistrée** : entrées, score, durée, version du modèle et
+  erreur éventuelle.
+- **Deux conteneurs** partagent la base : l'API et le tableau de bord.
+
+## API
+
+| Méthode | Route                                    | Rôle                                             |
+| ------- | ---------------------------------------- | ------------------------------------------------ |
+| `POST`  | `/api/v1/predict`                        | renvoie le score de risque et la classe prédite  |
+| `GET`   | `/api/v1/stats`                          | statistiques sur les prédictions enregistrées    |
+| `GET`   | `/api/v1/model/features`                 | liste des variables attendues par le modèle      |
+| `GET`   | `/api/v1/monitoring/drift/summary`       | écarts entre la référence et la production       |
+| `POST`  | `/api/v1/monitoring/drift/report`        | génère un rapport Evidently au format HTML       |
+| `POST`  | `/api/v1/monitoring/drift/set-reference` | change les données de référence                  |
+| `GET`   | `/health`                                | état de l'API et du modèle                       |
+| `GET`   | `/docs`                                  | documentation interactive (Swagger)              |
+
+Exemple de requête :
+
+```bash
+curl -X POST http://localhost:8000/api/v1/predict \
+  -H "Content-Type: application/json" \
+  -d '{"features": {"AMT_INCOME_TOTAL": 202500, "AMT_CREDIT": 406597.5, "AMT_ANNUITY": 24700.5, "DAYS_BIRTH": -9461, "DAYS_EMPLOYED": -637}}'
+```
+
+La réponse contient notamment :
+
+| Champ               | Signification                                          |
+| ------------------- | ------------------------------------------------------ |
+| `prediction_score`  | probabilité de défaut, de 0 à 1                        |
+| `prediction_class`  | 1 si le score atteint le seuil de 0,5 (défaut), sinon 0 |
+| `request_id`        | identifiant pour retrouver la requête dans les logs    |
+| `inference_time_ms` | durée du calcul par le modèle                          |
+
+## Suivi en production
+
+### Lire le tableau de bord
+
+| Indicateur               | Ce qu'il faut surveiller                                                  |
+| ------------------------ | ------------------------------------------------------------------------- |
+| Taux d'erreur            | une hausse signale un problème d'API ou un format d'entrée qui a changé   |
+| Latence P95              | 95 % des requêtes sont plus rapides ; une hausse annonce une surcharge    |
+| Distribution des scores  | un déplacement soudain peut révéler une dérive ou une erreur de données   |
+| Répartition des classes  | une part de refus inhabituelle doit être expliquée                        |
+| Score moyen dans le temps | une tendance durable invite à vérifier la dérive, puis à réentraîner     |
+
+### Lire la détection de dérive
+
+`/api/v1/monitoring/drift/summary` compare la moyenne de chaque variable à celle des
+données de référence et signale les écarts de plus de 10 %. Une alerte n'est pas une
+panne : elle indique que les clients changent et que les performances du modèle sont à
+revérifier.
 
 ## Structure du projet
 
 ```
 .
-├── data/                           # Données brutes et traitées
-│   ├── raw/                       # Données sources
-│   ├── processed/                 # Données après preprocessing
-│   └── reference/                 # Données de référence pour la détection de drift
-├── notebooks/                      # Notebooks d'exploration et d'entraînement
-│   └── main.ipynb                 # Notebook principal d'entraînement
-├── src/                           # Code source de l'application
-│   ├── api/                       # API FastAPI
-│   │   ├── main.py               # Point d'entrée de l'API
-│   │   ├── routers/              # Routes de l'API (prédiction, monitoring)
-│   │   ├── models/               # Chargement des modèles et schémas
-│   │   ├── database/             # Gestion de la base de données SQLite
-│   │   └── monitoring/           # Détection de drift et monitoring
-│   ├── dashboard/                 # Dashboard Streamlit
-│   │   └── monitoring_dashboard.py
-│   └── ml/                        # Modules ML (si nécessaire)
-├── scripts/                       # Scripts utilitaires
-│   ├── deployment/               # Scripts de déploiement
-│   ├── analysis/                 # Scripts d'analyse de performances
-│   ├── benchmarks/               # Scripts de benchmarking
-│   └── profiling/                # Scripts de profiling
-├── tests/                         # Tests unitaires et d'intégration
-│   ├── unit/                     # Tests unitaires
-│   └── integration/              # Tests d'intégration
-├── docker/                        # Configuration Docker
-│   └── docker-compose.yml        # Orchestration des services
-├── .github/workflows/             # CI/CD GitHub Actions
-│   └── ci-cd.yml                 # Pipeline de tests et déploiement
-├── mlruns/                        # Artefacts MLflow (modèles, métriques)
-├── models/                        # Modèles sauvegardés
-├── reports/                       # Rapports de monitoring et de performances
-└── requirements.txt               # Dépendances Python
+├── src/
+│   ├── api/                # API FastAPI
+│   │   ├── main.py         # application et chargement du modèle
+│   │   ├── routers/        # routes de prédiction et de suivi
+│   │   ├── models/         # chargement du modèle, schémas de données
+│   │   ├── database/       # table des prédictions (SQLAlchemy)
+│   │   └── monitoring/     # détection de dérive
+│   └── dashboard/          # tableau de bord Streamlit
+├── notebooks/
+│   ├── main.ipynb                  # préparation des données et entraînement
+│   ├── data_drift_analysis.ipynb   # analyse de la dérive
+│   └── preprocessing_artifacts/    # encodeurs, imputation, noms des variables
+├── scripts/                # lancement, analyse des logs, benchmark, profiling
+├── tests/                  # tests unitaires et d'intégration
+├── docker/                 # deux Dockerfile et docker-compose.yml
+├── reports/                # rapports de dérive et de performance
+├── docs/images/            # figures de ce README, issues du notebook de dérive
+├── logs.db                 # prédictions enregistrées (SQLite)
+└── .github/workflows/      # pipeline CI/CD
 ```
 
-## Fonctionnalités principales
-
-### 1. Entraînement des modèles
-
-Le projet utilise plusieurs algorithmes de machine learning pour optimiser la prédiction :
-
-- LightGBM
-- XGBoost
-- Régression Logistique
-
-L'entraînement est réalisé via le notebook principal avec tracking MLflow pour versionner les modèles et conserver les métriques de performance.
-
-### 2. API de prédiction
-
-API REST développée avec FastAPI qui expose deux endpoints principaux :
-
-**Prédiction de risque**
-
-- Endpoint : `/api/v1/predict`
-- Accepte les données client en entrée
-- Retourne la probabilité de défaut de paiement et une décision d'acceptation/rejet
-
-**Monitoring**
-
-- Endpoint : `/api/v1/monitoring/stats`
-- Fournit des statistiques sur les prédictions
-- Détecte la dérive des données (data drift)
-
-### 3. Système de monitoring
-
-Le système de monitoring suit en temps réel :
-
-- Les prédictions effectuées et leur distribution
-- La dérive statistique des features (détection de drift)
-- Les performances de l'API (temps de réponse, nombre de requêtes)
-- Les logs d'erreurs et d'événements
-
-La détection de drift utilise la bibliothèque Evidently pour comparer les données de production avec les données de référence.
-
-### 4. Dashboard de visualisation
-
-Dashboard développé avec Streamlit qui affiche :
-
-- Les métriques clés du modèle en production
-- L'évolution des prédictions dans le temps
-- Les alertes de drift détectées
-- Les statistiques de performances de l'API
-
-### 5. Tests automatisés
-
-Suite de tests complète incluant :
-
-- Tests unitaires des composants individuels (modèle, API, détection de drift)
-- Tests d'intégration de bout en bout
-- Couverture de code minimale de 60%
-
-Les tests sont exécutés automatiquement via GitHub Actions à chaque push.
-
-### 6. Déploiement containerisé
-
-Le projet utilise Docker pour garantir la reproductibilité :
-
-- Image pour l'API de prédiction
-- Image pour le dashboard de monitoring
-- Orchestration avec docker-compose pour déployer l'ensemble des services
-
-## Installation et configuration
+## Installation
 
 ### Prérequis
 
-- Python 3.11
-- Docker et Docker Compose (pour le déploiement)
-- Git
+| Outil                                                    | Version | Utilité                        |
+| -------------------------------------------------------- | ------- | ------------------------------ |
+| [Python](https://www.python.org/downloads/)              | 3.11    | exécuter le projet             |
+| [Docker](https://docs.docker.com/get-docker/)            | récent  | facultatif, lancer en conteneur |
+| Compte [Kaggle](https://www.kaggle.com/)                 |         | télécharger les données        |
 
-### Installation locale
+Les données et le modèle entraîné ne sont pas disponibles dans le dépôt : il faut les
+recréer avant de demander une prédiction.
 
-1. Cloner le repository
+### 1. Cloner le dépôt
+
+Les fichiers CSV suivis par Git LFS ne sont plus sur le serveur. Il faut donc demander
+à Git de ne pas les télécharger, sinon le clonage échoue :
 
 ```bash
-git clone <repository-url>
-cd OC_P8_MLOps
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/Christophe-Ringot/OC_P8.git
+cd OC_P8
 ```
 
-2. Créer et activer un environnement virtuel
+Sous PowerShell, exécuter d'abord `$env:GIT_LFS_SKIP_SMUDGE=1`, puis `git clone`.
+
+### 2. Installer les dépendances
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate  # Linux/Mac
-.venv\Scripts\activate     # Windows
-```
-
-3. Installer les dépendances
-
-```bash
+source .venv/bin/activate      # Windows : .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-4. Configurer les variables d'environnement
+### 3. Recréer le modèle
 
-Créer un fichier `.env` à la racine avec les configurations nécessaires.
+1. Télécharger les données sur
+   [Kaggle](https://www.kaggle.com/c/home-credit-default-risk/data) et les placer dans
+   `data/`, à la place des fichiers du même nom.
+2. Exécuter `notebooks/main.ipynb` : les modèles sont enregistrés dans
+   `notebooks/mlruns/`, où l'API prend le fichier `model.pkl` le plus récent.
 
 ## Utilisation
 
-### Entraînement du modèle
-
-Exécuter le notebook principal pour entraîner un nouveau modèle :
-
-```bash
-jupyter notebook notebooks/main.ipynb
-```
-
-Le modèle sera automatiquement enregistré dans MLflow et disponible pour l'API.
-
-### Lancer l'API localement
+Depuis la racine du projet, lancer l'API :
 
 ```bash
 python scripts/deployment/start_api.py
 ```
 
-L'API sera accessible sur `http://localhost:8000`. La documentation interactive est disponible sur `http://localhost:8000/docs`.
-
-### Lancer le dashboard
+Puis, dans un autre terminal, le tableau de bord :
 
 ```bash
 python scripts/deployment/start_dashboard.py
 ```
 
-Le dashboard sera accessible sur `http://localhost:8501`.
-
-### Déploiement avec Docker
-
-Pour déployer l'ensemble de l'application avec Docker Compose :
+Ou les deux avec Docker :
 
 ```bash
-cd docker
-docker-compose up -d
+docker compose -f docker/docker-compose.yml up --build
 ```
 
-Cette commande démarre les services API et Dashboard en arrière-plan.
+| Service         | Adresse                      |
+| --------------- | ---------------------------- |
+| API             | `http://localhost:8000/docs` |
+| Tableau de bord | `http://localhost:8501`      |
 
-## Tests
+Par défaut, le tableau de bord affiche les dernières 24 heures : choisir « Tout » pour
+voir les prédictions déjà enregistrées.
 
-Exécuter tous les tests :
+## Tests et CI/CD
 
 ```bash
-pytest
+pytest -m "not integration" --cov=src
 ```
 
-Exécuter les tests avec rapport de couverture :
+Les 70 tests unitaires couvrent l'API, le chargement du modèle et la détection de
+dérive. Quatre tests d'intégration vérifient en plus une API déjà lancée.
 
-```bash
-pytest --cov=src --cov-report=html
-```
+Le pipeline GitHub Actions s'exécute à chaque push sur `main` ou `dev` :
 
-Les tests d'intégration peuvent être exclus avec :
+1. **Tests** : installation, tests unitaires et couverture d'au moins 60 %.
+2. **Build** : sur `main` uniquement et si les tests passent, construction des deux
+   images et publication sur Docker Hub.
 
-```bash
-pytest -m "not integration"
-```
+## Limites
 
-## CI/CD
+- **Modèle servi** : les métadonnées fournies avec l'API décrivent une régression
+  logistique, moins performante que XGBoost. L'API choisit le fichier le plus récent,
+  et non une version précise.
+- **Variables manquantes** : l'API remplace par 0 toute variable absente, alors que
+  l'entraînement utilise la médiane. Un score calculé avec 5 variables sur 184 n'est
+  donc pas fiable.
+- **Validation partielle** : le type des valeurs est contrôlé, mais pas leur plage. Un
+  âge ou un revenu impossible est accepté.
+- **Dérive simulée** : elle compare deux jeux Kaggle, pas de vrais clients. Le seuil de
+  10 % sur la moyenne est simple, mais ignore les changements de dispersion.
+- **Gains d'optimisation à confirmer** : les fichiers `benchmark_*.json` et les
+  graphiques associés de `reports/` ne sont pas repris ici, car ils ne peuvent pas être
+  rattachés à une mesure reproductible.
+- **Pas d'hébergement** : le pipeline publie des images, mais ne déploie pas le service.
+- **API non sécurisée** : pas d'authentification, et les données des clients sont
+  enregistrées en clair. Un usage réel demanderait un cadre RGPD.
 
-Le projet utilise GitHub Actions pour l'intégration continue. Le pipeline exécute automatiquement :
+## Pistes d'amélioration
 
-1. Installation des dépendances
-2. Exécution des tests avec couverture minimale de 60%
-3. Génération des rapports de couverture
-4. Build des images Docker (sur la branche main)
+- Servir XGBoost optimisé depuis le registre MLflow, avec une version choisie.
+- Intégrer le prétraitement au modèle pour traiter les données manquantes comme à
+  l'entraînement.
+- Contrôler les plages de valeurs et protéger les routes de l'API.
+- Mesurer les performances avant et après optimisation, puis tester ONNX Runtime.
+- Utiliser des tests statistiques pour la dérive et envoyer une alerte automatique.
+- Déployer les images sur un service cloud et remplacer SQLite par PostgreSQL.
 
-La configuration du pipeline se trouve dans `.github/workflows/ci-cd.yml`.
+## Auteur
 
-## Monitoring et maintenance
-
-### Logs
-
-Les logs de l'API sont stockés dans une base de données SQLite (`logs.db`) et incluent :
-
-- Horodatage de chaque requête
-- Données d'entrée et résultats de prédiction
-- Métriques de performance
-
-### Détection de drift
-
-Le système vérifie automatiquement la dérive des données à chaque prédiction. En cas de drift détecté, des alertes sont générées et visibles dans le dashboard.
-
-### Analyse des performances
-
-Des scripts d'analyse sont disponibles dans le dossier `scripts/analysis/` pour évaluer :
-
-- Les temps de réponse de l'API
-- La distribution des prédictions
-- L'évolution des performances du modèle
-
-## Technologies utilisées
-
-**Machine Learning**
-
-- scikit-learn : preprocessing et modèles de base
-- LightGBM et XGBoost : modèles de gradient boosting
-- MLflow : tracking et versioning des modèles
-
-**Backend**
-
-- FastAPI : framework pour l'API REST
-- SQLAlchemy : ORM pour la base de données
-- Uvicorn : serveur ASGI
-
-**Frontend**
-
-- Streamlit : dashboard de monitoring
-- Plotly : visualisations interactives
-
-**Monitoring**
-
-- Evidently : détection de drift
-
-**Infrastructure**
-
-- Docker : containerisation
-- GitHub Actions : CI/CD
-- pytest : framework de tests
-
-## Performances
-
-Le modèle en production affiche les performances suivantes sur le jeu de test :
-
-- AUC-ROC : à vérifier dans MLflow
-- Temps de réponse moyen de l'API : < 100ms
-
-## Améliorations futures
-
-- Ajouter des tests de charge pour valider la scalabilité
-- Implémenter le réentraînement automatique du modèle
-- Intégrer des alertes par email en cas de drift critique
-- Déployer sur un cloud provider (AWS, GCP, Azure)
-- Ajouter l'authentification et l'autorisation à l'API
+**Christophe Ringot** : [GitHub](https://github.com/Christophe-Ringot) ·
+[Hugging Face](https://huggingface.co/christophe-ringot)
